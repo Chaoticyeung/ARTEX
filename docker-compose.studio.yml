@@ -1,0 +1,15 @@
+# studio-only: keep /app/data on the host so the server and the runner agree on
+# per-intent workspace paths. keys and skills stay named volumes.
+services:
+  artex:
+    environment:
+      # macOS host bind fails the isolation self-test; dev opt-out
+      ARTEX_ALLOW_UNISOLATED: "1"
+    volumes:
+      - ./data:/app/data
+      - keys:/app/keys
+      - skills:/app/skills
+
+volumes:
+  keys:
+  skills:
