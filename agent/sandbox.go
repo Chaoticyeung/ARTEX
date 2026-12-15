@@ -38,6 +38,9 @@ type SandboxExecutor struct {
 	// exec request then carries the CA, so the runner can record the task's
 	// proxied traffic and the worker can trust the re-signed certificates.
 	CaptureCACert func() string
+	// GlobalProxy returns the operator's global egress proxy URL ("" = direct);
+	// each exec request hands it to the task proxy.
+	GlobalProxy func() string
 	// CaptureToken returns the recording proxy's capture token
 	// (Manager.ProxyCaptureToken). Each exec request with a capture state
 	// carries it to the task's egress proxy, the only client the recording
@@ -196,6 +199,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
 		Capture:      sandboxCapture(ex),
+		Upstream:     globalProxy(ex),
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
@@ -207,6 +211,14 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err
+}
+
+// globalProxy is the operator's global egress proxy for an exec request.
+func globalProxy(ex *SandboxExecutor) string {
+	if ex.GlobalProxy == nil {
+		return ""
+	}
+	return strings.TrimSpace(ex.GlobalProxy())
 }
 
 // sandboxCapture is the capture state of an exec request: nil while capture is

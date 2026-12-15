@@ -69,8 +69,9 @@ type DockerConfig struct {
 
 // captureRequest is the capture state one exec request asks for.
 type captureRequest struct {
-	on    bool
-	token string // ExecCapture.Token
+	upstream string
+	on       bool
+	token    string // ExecCapture.Token
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
@@ -99,6 +100,9 @@ type taskContainers struct {
 	capture       bool
 	captureToken  string
 	workerCapture bool
+	// upstream is the operator's global egress proxy the task proxy dials
+	// through; empty keeps the proxy dialling from the host.
+	upstream string
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -1141,6 +1145,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if capture != nil {
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
 		tc.captureToken = capture.token
+		tc.upstream = capture.upstream
 	}
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
@@ -1149,6 +1154,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
+	sh += "|upstream=" + tc.upstream
 	// A worker without the capture CA mount (created before the runner had a
 	// capture upstream) cannot trust the recording CA: replace it.
 	if tc.capture && tc.workerID != "" && !tc.workerCapture {
@@ -1242,6 +1248,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				EnvCaptureUpstream+"="+b.cfg.CaptureUpstream,
 				EnvCaptureToken+"="+tc.captureToken,
 				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
+		}
+		if tc.upstream != "" {
+			proxyEnv = append(proxyEnv, EnvEgressUpstream+"="+tc.upstream)
 		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
@@ -1431,7 +1440,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)
 		}
 	}
-	state := &captureRequest{on: capture}
+	state := &captureRequest{on: capture, upstream: req.Upstream}
 	if capture {
 		state.token = req.Capture.Token
 	}

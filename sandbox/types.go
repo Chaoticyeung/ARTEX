@@ -47,6 +47,9 @@ const (
 	// panel and the chained task proxies: the panel is not on the egress
 	// network, where every task proxy and any container an operator attaches
 	// could reach its ports.
+	// EnvEgressUpstream carries the operator's global egress proxy URL to a
+	// task proxy, which then dials every allowed target through it.
+	EnvEgressUpstream  = "ARTEX_EGRESS_UPSTREAM"
 	EnvCaptureUpstream = "ARTEX_CAPTURE_UPSTREAM"
 	EnvCaptureNet      = "ARTEX_CAPTURE_NET"
 	DefaultCaptureNet  = "capture-net"
@@ -132,6 +135,9 @@ type ExecRequest struct {
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
 	DenyRules    []DenyRule        `json:"deny_rules,omitempty"`
+	// Upstream is the operator's global egress proxy URL: when set, the task
+	// proxy dials every allowed target through it instead of from the host.
+	Upstream string `json:"upstream,omitempty"`
 	// Capture is set while traffic capture is on. A runner configured with a
 	// capture upstream then records the task's proxied HTTP(S) traffic and the
 	// worker trusts the recording CA; otherwise it only drops the panel's CA

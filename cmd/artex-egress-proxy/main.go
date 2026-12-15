@@ -60,6 +60,16 @@ func main() {
 	if err := policy.SetDeny(deny); err != nil {
 		log.Fatalf("[egress-proxy] invalid deny policy: %v", err)
 	}
+	// Operator global egress proxy: the policy still checks and pins every
+	// target, only the last hop goes through this proxy instead of the host.
+	if raw := strings.TrimSpace(os.Getenv(sandbox.EnvEgressUpstream)); raw != "" {
+		dialer, err := sandbox.NewUpstreamDialer(raw)
+		if err != nil {
+			log.Fatalf("[egress-proxy] %s: %v", sandbox.EnvEgressUpstream, err)
+		}
+		policy.Dialer = dialer
+		log.Printf("[egress-proxy] dialling targets through %s", raw)
+	}
 	proxy := sandbox.NewEgressProxy(policy)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
