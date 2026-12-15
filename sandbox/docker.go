@@ -1425,6 +1425,7 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	capture := req.Capture != nil
 	chained := capture && b.cfg.CaptureUpstream != ""
+	log.Printf("[runner] task %s exec capture=%v chained=%v upstream=%q", taskID, capture, chained, b.cfg.CaptureUpstream)
 	if chained {
 		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
 			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)

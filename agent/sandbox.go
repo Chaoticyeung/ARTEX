@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -214,6 +215,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 // command.
 func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
 	if ex.CaptureCACert == nil || ex.CaptureToken == nil {
+		log.Printf("[sandbox] capture hooks missing (ca=%v token=%v): exec runs unchained", ex.CaptureCACert != nil, ex.CaptureToken != nil)
 		return nil
 	}
 	path, token := ex.CaptureCACert(), ex.CaptureToken()
@@ -222,6 +224,7 @@ func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
 	}
 	pem, err := os.ReadFile(path)
 	if err != nil || len(pem) == 0 || len(pem) > sandbox.MaxCaptureCAPEMBytes {
+		log.Printf("[sandbox] capture CA unreadable at %q (err=%v, %d bytes): exec runs unchained", path, err, len(pem))
 		return nil
 	}
 	return &sandbox.ExecCapture{CACertPEM: string(pem), Token: token}
