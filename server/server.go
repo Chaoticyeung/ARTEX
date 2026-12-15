@@ -506,6 +506,7 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.ReasoningEffort = p.ReasoningEffort
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
+	cfg.ExtraBody = p.ExtraBody
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
@@ -531,6 +532,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	streaming := true // legacy DBs / new saves default to streaming
 	var maxTokens int
 	var maxTokensField string
+	var extraBody string
 	var sessionHeaderKey string
 	var userAgent string
 	var affinityOptions llmpolicy.Options
@@ -547,6 +549,8 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 			// proxy.
 			if !sameLLMRoute(format, cfg.BaseURL, cfg.Proxy, p.Format, p.BaseURL, p.Proxy) {
 				clearCustomHeaders = true
+			} else {
+				extraBody = p.ExtraBody
 			}
 			id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
 			maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
@@ -562,7 +566,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
-		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
+		MaxTokens: maxTokens, MaxTokensField: maxTokensField, ExtraBody: extraBody, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
 		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
 	}, nil
 }
@@ -690,6 +694,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.ReasoningEffort = p.ReasoningEffort
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
+	cfg.ExtraBody = p.ExtraBody
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
@@ -729,6 +734,27 @@ func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
 		}
 	}
 	return ca
+}
+
+type globalEngineLLM struct {
+	Configured bool   `json:"configured"`
+	Format     string `json:"format"`
+	Model      string `json:"model"`
+}
+
+// globalEngineLLM reports only the non-secret parts of the global default LLM.
+// Task/agent profile pins and the failover pool may select a different model.
+func (s *Server) globalEngineLLM() globalEngineLLM {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if !s.llmOn {
+		return globalEngineLLM{}
+	}
+	return globalEngineLLM{
+		Configured: true,
+		Format:     s.llmCfg.Provider(),
+		Model:      s.llmCfg.Model,
+	}
 }
 
 // chatUnavailableReason explains why no ChatAgent could be resolved, so the user
@@ -1736,6 +1762,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		// Which request key carries the output cap (openai format only): "" = max_tokens,
 		// "max_completion_tokens" = the newer key. Omitted (nil) = the stored profile's choice.
 		MaxTokensField      *string `json:"max_tokens_field"`
+		ExtraBody           *string `json:"extra_body"`
 		SessionHeaderMode   *string `json:"session_header_mode"`
 		SessionRecoveryMode *string `json:"session_recovery_mode"`
 		PromptCacheKeyMode  *string `json:"prompt_cache_key_mode"`
@@ -1808,6 +1835,17 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
 		cfg.MaxTokensField = ""
+	}
+	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
+		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
+	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(extra) > 0 && cfg.Format != llm.FormatOpenAIResponses {
+		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
+		return
 	}
 	// The custom session header name follows that profile too: when non-empty, the test request also sends it (value is a one-off random session id,
 	// see TestConnection). Endpoints like opencode zen that mandate x-opencode-session return
@@ -2443,7 +2481,18 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"scope": rows})
+	// The banner needs the same grants the target gate honors, including the
+	// CIDRs frozen from approved company grants (task_scope_egress). They are
+	// not task_scope rows, so they cannot be derived from the list above.
+	grants, err := s.m.PG().TaskEgressGrants(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if grants == nil {
+		grants = []db.ScopeEgress{}
+	}
+	writeJSON(w, 200, map[string]any{"scope": rows, "egress": grants})
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
@@ -3757,10 +3806,17 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no") // disable proxy buffering
 
-	// Subscribe BEFORE replaying history so events in between aren't lost; dedup the
-	// overlap by skipping channel events whose id was already replayed.
+	// Subscribe BEFORE opening the stream and replaying history so events in
+	// between aren't lost; dedup the overlap by skipping channel events whose
+	// id was already replayed.
 	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
 	defer unsub()
+
+	// Open the stream before the history replay below, which runs DB queries:
+	// until the first bytes arrive the client keeps showing "Reconnecting".
+	// A comment line is body data, so buffering proxies pass it on too.
+	_, _ = io.WriteString(w, ": ok\n\n")
+	flusher.Flush()
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
