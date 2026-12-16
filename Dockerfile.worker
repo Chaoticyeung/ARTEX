@@ -30,6 +30,31 @@ RUN set -eux; \
     find /tmp/ffuf/x -type f -name ffuf -exec install -m 0755 {} /out/ffuf \; ; \
     [ -x /out/ffuf ] || { echo "ffuf not found in ${asset}" >&2; exit 1; }; \
     rm -rf /tmp/ffuf
+# Recursive content discovery. feroxbuster walks nested paths on its own and
+# filters the calibration responses, where ffuf needs a separate run per depth.
+ARG FEROXBUSTER_VERSION=v2.14.0
+ARG FEROXBUSTER_SHA256_AMD64=8eab53f2506d26d2a79a394c87e591a6469fd2e3dfc8af3b8c94e3f93f970a0c
+ARG FEROXBUSTER_SHA256_ARM64=8b3c30a2baf249963331ac1f9417e44eeadc00774b127e2452786a4f32a9a7ea
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) FB_ARCH=x86_64; FB_SUM="$FEROXBUSTER_SHA256_AMD64" ;; \
+      arm64) FB_ARCH=aarch64; FB_SUM="$FEROXBUSTER_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /out /tmp/fb/x; \
+    asset="${FB_ARCH}-linux-feroxbuster.zip"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/epi052/feroxbuster/releases/download/${FEROXBUSTER_VERSION}/${asset}" \
+      -o "/tmp/fb/${asset}"; \
+    got="$(sha256sum "/tmp/fb/${asset}" | cut -d' ' -f1)"; \
+    if [ "$FB_SUM" != "$got" ]; then \
+      echo "checksum mismatch for ${asset}: want ${FB_SUM} got ${got}" >&2; \
+      exit 1; \
+    fi; \
+    python3 -m zipfile -e "/tmp/fb/${asset}" /tmp/fb/x; \
+    find /tmp/fb/x -type f -name feroxbuster -exec install -m 0755 {} /out/feroxbuster \; ; \
+    [ -x /out/feroxbuster ] || { echo "feroxbuster not found in ${asset}" >&2; exit 1; }; \
+    rm -rf /tmp/fb
 COPY go.mod go.sum ./
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
@@ -112,6 +137,8 @@ RUN chmod 0755 /usr/local/bin/artex-android-surface
 # Bundled ffuf binary + wordlists: the agent runs in this image, not in the panel.
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
 RUN chmod 0755 /usr/local/bin/ffuf
+COPY --from=wrap-build /out/feroxbuster /usr/local/bin/feroxbuster
+RUN chmod 0755 /usr/local/bin/feroxbuster
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
